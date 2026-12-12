@@ -166,7 +166,8 @@ struct App {
     cal_has_existing: bool,
     checkers: Vec<CheckerWindow>,
     pending_hw: Vec<(usize, u32)>,
-    last_hw_tick: u32,
+    last_hw_ticks: Vec<u32>,
+    unison_dirty: bool,
     loaded: bool,
     /// A value was changed since the popup opened, so a late refresh must
     /// not overwrite what the user just picked.
@@ -271,7 +272,8 @@ fn main() {
             cal_has_existing: false,
             checkers: Vec::new(),
             pending_hw: Vec::new(),
-            last_hw_tick: 0,
+            last_hw_ticks: Vec::new(),
+            unison_dirty: false,
             loaded: false,
             touched: false,
             theme: Theme::load(),
@@ -415,7 +417,7 @@ impl App {
                 }
                 WM_TIMER if w.0 == TIMER_FLUSH => {
                     let _ = KillTimer(self.hwnd, TIMER_FLUSH);
-                    self.flush_pending_hw();
+                    self.flush_pending_hw(false);
                 }
                 WM_POWERBROADCAST if w.0 == PBT_APMRESUMEAUTOMATIC => {
                     self.apply_active_profile();
@@ -475,7 +477,7 @@ impl App {
                 }
                 WM_LBUTTONUP => {
                     let _ = ReleaseCapture();
-                    self.flush_pending_hw();
+                    self.flush_pending_hw(false);
                 }
                 WM_RBUTTONUP => {
                     let (x, y) = mouse_xy(l);
@@ -484,7 +486,7 @@ impl App {
                     }
                 }
                 WM_CAPTURECHANGED => {
-                    self.flush_pending_hw();
+                    self.flush_pending_hw(false);
                     if self.drag.take().is_some() {
                         self.invalidate();
                     }
@@ -776,7 +778,11 @@ impl App {
 
     fn hide(&mut self) {
         self.end_osd();
-        self.flush_pending_hw();
+        self.flush_pending_hw(true);
+        if self.unison_dirty {
+            self.unison_dirty = false;
+            let _ = self.config.save();
+        }
         self.close_all_checkers();
         if self.mode == Mode::EditRanges {
             self.finish_edit_ranges();
@@ -822,6 +828,13 @@ impl App {
                     r.hw_value = logical_to_hw(curve, r.value as u8) as u32;
                     self.set_dim(&dev, r.hw_value);
                 }
+            } else if self.config.unison && self.mode == Mode::Normal && delta == 0 {
+                if let Some(u) = self.config.last_unison {
+                    let expected_hw = logical_to_hw(self.config.curve_for(&r.id), u) as u32;
+                    if r.hw_value == expected_hw {
+                        r.value = u as u32;
+                    }
+                }
             }
         }
         let same = rows.len() == self.rows.len();
@@ -865,10 +878,13 @@ impl App {
     }
 
     fn send_hw_throttled(&mut self, i: usize, hw: u32, force: bool) {
+        if self.last_hw_ticks.len() <= i {
+            self.last_hw_ticks.resize(i + 1, 0);
+        }
         let now = unsafe { GetTickCount() };
-        let due = force || self.drag.is_none() || now.wrapping_sub(self.last_hw_tick) >= DRAG_THROTTLE_MS;
-        if due {
-            self.last_hw_tick = now;
+        let elapsed = now.wrapping_sub(self.last_hw_ticks[i]);
+        if force || elapsed >= DRAG_THROTTLE_MS {
+            self.last_hw_ticks[i] = now;
             self.pending_hw.retain(|p| p.0 != i);
             let _ = self.tx.send(Cmd::SetHw(i, hw));
         } else {
@@ -876,22 +892,40 @@ impl App {
                 Some(p) => p.1 = hw,
                 None => self.pending_hw.push((i, hw)),
             }
+            let wait = (DRAG_THROTTLE_MS - elapsed).max(15);
             unsafe {
-                let _ = SetTimer(self.hwnd, TIMER_FLUSH, DRAG_THROTTLE_MS, None);
+                let _ = SetTimer(self.hwnd, TIMER_FLUSH, wait, None);
             }
         }
     }
 
-    fn flush_pending_hw(&mut self) {
+    fn flush_pending_hw(&mut self, force: bool) {
         if self.pending_hw.is_empty() {
             return;
         }
-        unsafe {
-            let _ = KillTimer(self.hwnd, TIMER_FLUSH);
-        }
-        self.last_hw_tick = unsafe { GetTickCount() };
+        let now = unsafe { GetTickCount() };
+        let mut remaining = Vec::new();
+        let mut min_wait = DRAG_THROTTLE_MS;
         for (i, hw) in self.pending_hw.drain(..) {
-            let _ = self.tx.send(Cmd::SetHw(i, hw));
+            if self.last_hw_ticks.len() <= i {
+                self.last_hw_ticks.resize(i + 1, 0);
+            }
+            let elapsed = now.wrapping_sub(self.last_hw_ticks[i]);
+            if force || elapsed >= DRAG_THROTTLE_MS {
+                self.last_hw_ticks[i] = now;
+                let _ = self.tx.send(Cmd::SetHw(i, hw));
+            } else {
+                min_wait = min_wait.min((DRAG_THROTTLE_MS - elapsed).max(15));
+                remaining.push((i, hw));
+            }
+        }
+        self.pending_hw = remaining;
+        unsafe {
+            if self.pending_hw.is_empty() {
+                let _ = KillTimer(self.hwnd, TIMER_FLUSH);
+            } else {
+                let _ = SetTimer(self.hwnd, TIMER_FLUSH, min_wait, None);
+            }
         }
     }
 
@@ -921,6 +955,10 @@ impl App {
         }
         if self.config.unison && self.mode == Mode::Normal {
             let mut changed = false;
+            if self.config.last_unison != Some(v as u8) {
+                self.config.last_unison = Some(v as u8);
+                self.unison_dirty = true;
+            }
             for j in 0..self.rows.len() {
                 let hw = logical_to_hw(self.config.curve_for(&self.rows[j].id), v as u8) as u32;
                 if self.rows[j].value != v || self.rows[j].hw_value != hw {
@@ -1134,7 +1172,7 @@ impl App {
             let hw = self.cal_points.get(i).map_or(CAL_STEPS[step as usize], |p| p[step as usize]);
             self.set_hw_row(i, hw as u32);
         }
-        self.flush_pending_hw();
+        self.flush_pending_hw(true);
         self.invalidate();
     }
 

@@ -15,6 +15,8 @@ const DEFAULT_CURVE: [(u8, u8); 2] = [(0, 0), (100, 100)];
 #[serde(default)]
 pub struct Config {
     pub unison: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_unison: Option<u8>,
     pub monitors: BTreeMap<String, MonitorConfig>,
     pub profiles: Vec<Profile>,
 }

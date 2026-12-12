@@ -79,6 +79,7 @@ impl CheckerWindow {
             let hinst = HINSTANCE::from(GetModuleHandleW(None).ok()?);
             let wc = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(checker_proc),
                 hInstance: hinst,
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
@@ -363,6 +364,10 @@ unsafe extern "system" fn checker_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARA
     let st = &mut *ptr;
     match msg {
         WM_ERASEBKGND => return LRESULT(1),
+        WM_SIZE => {
+            let _ = InvalidateRect(hwnd, None, false);
+            return LRESULT(0);
+        }
         WM_PAINT => {
             paint_checker(hwnd, st);
             return LRESULT(0);
