@@ -62,6 +62,14 @@ impl Canvas<'_> {
         self.shade(cx, cy, r, r, c, |x, y| x.hypot(y) - r);
     }
 
+    pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, r: f32, c: u32) {
+        let cx = (x0 + x1) / 2.0;
+        let cy = (y0 + y1) / 2.0;
+        let hx = (x1 - x0).abs() / 2.0 + r;
+        let hy = (y1 - y0).abs() / 2.0 + r;
+        self.shade(cx, cy, hx, hy, c, |x, y| sd_segment(x + cx, y + cy, x0, y0, x1, y1, r));
+    }
+
     pub fn sun(&mut self, cx: f32, cy: f32, size: f32, rays: f32, c: u32) {
         let h = size / 2.0;
         self.shade(cx, cy, h, h, c, |x, y| sun_sd(x, y, size, rays));

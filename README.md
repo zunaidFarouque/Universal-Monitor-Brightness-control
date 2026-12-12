@@ -3,26 +3,33 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/PriyanshuGeTRekT/Universal-Monitor-Brightness-control/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/PriyanshuGeTRekT/Universal-Monitor-Brightness-control?style=flat-square&color=ffb347"></a>
-  <a href="https://github.com/PriyanshuGeTRekT/Universal-Monitor-Brightness-control/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/PriyanshuGeTRekT/Universal-Monitor-Brightness-control/total?style=flat-square&color=4cc2ff"></a>
+  <a href="https://github.com/zunaidFarouque/Universal-Monitor-Brightness-control/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/zunaidFarouque/Universal-Monitor-Brightness-control?style=flat-square&color=ffb347"></a>
+  <a href="https://github.com/zunaidFarouque/Universal-Monitor-Brightness-control/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/zunaidFarouque/Universal-Monitor-Brightness-control/total?style=flat-square&color=4cc2ff"></a>
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat-square&logo=windows">
   <img alt="Written in Rust" src="https://img.shields.io/badge/Rust-Win32-b7410e?style=flat-square&logo=rust">
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-6ccb5f?style=flat-square"></a>
   <br>
-  <a href="https://github.com/PriyanshuGeTRekT/Universal-Monitor-Brightness-control/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/PriyanshuGeTRekT/Universal-Monitor-Brightness-control?style=flat-square&logo=github&color=ffd66e"></a>
-  <img alt="Repository views" src="https://komarev.com/ghpvc/?username=PriyanshuGeTRekT-brightness-tray&label=views&style=flat-square&color=9f7aea">
+  <a href="https://github.com/zunaidFarouque/Universal-Monitor-Brightness-control/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/zunaidFarouque/Universal-Monitor-Brightness-control?style=flat-square&logo=github&color=ffd66e"></a>
 </p>
 
 A tiny Windows tray app that controls the brightness of **every** display you
 plug in: laptop panels, external monitors and TVs. Click the sun in the tray,
 drag a slider, done. It is a single ~340 KB exe with no installer, no runtime
-and no background work. When the popup is closed it uses 0% CPU and about
-300 KB of RAM.
+and no background work. When the popup is closed it uses 0% CPU and ~1–2 MB of RAM (trimmed working set + EcoQoS).
 
-## Download
+> **Enhanced Fork of [PriyanshuGeTRekT/Universal-Monitor-Brightness-control](https://github.com/PriyanshuGeTRekT/Universal-Monitor-Brightness-control)** — adds Monitorian-style per-display min/max ranges, unison display linking, 4-point visual curve calibration with monotone cubic smoothing, time-of-day brightness schedules, and Scoop support while keeping the raw Win32 + software rasterizer architecture.
 
-**[⬇ Download BrightnessTray.exe](https://github.com/PriyanshuGeTRekT/Universal-Monitor-Brightness-control/releases/latest/download/BrightnessTray.exe)**
-from the [latest release](https://github.com/PriyanshuGeTRekT/Universal-Monitor-Brightness-control/releases/latest) and run it. That's it.
+## Download & Install
+
+### Option 1: Scoop (Recommended)
+```powershell
+scoop bucket add zunaid https://github.com/zunaidFarouque/Zunaid-Scoop-Bucket
+scoop install zunaid/brightnesstray
+```
+
+### Option 2: Direct Download
+**[⬇ Download BrightnessTray.exe](https://github.com/zunaidFarouque/Universal-Monitor-Brightness-control/releases/latest/download/BrightnessTray.exe)** (or the portable `.zip`)
+from the [latest release](https://github.com/zunaidFarouque/Universal-Monitor-Brightness-control/releases/latest) and run it. That's it.
 
 Requires 64-bit Windows 10 (1903 or newer) or Windows 11. It is developed and tested on Windows 11.
 
@@ -69,9 +76,17 @@ completely, so it costs nothing when unused.
 - **Start with Windows.** Right-click the icon and tick *Start with Windows*. It starts silently in the tray at logon.
 - **Mouse, wheel and keyboard.** Drag, scroll over a slider, or use `←` `→` `↑` `↓`, `PgUp`/`PgDn`, `Home`/`End` and `Tab`.
 - **Native Windows 11 look.** Rounded corners, dark and light theme, your accent colour, sharp at any DPI.
-- **Smooth dragging.** Only the newest value is sent to the monitor, so slow DDC/CI monitors never lag behind the slider.
+- **Smooth dragging.** Writes are throttled (`60 ms`) during drags so slow DDC/CI monitors never get overwhelmed, and the final release position is always flushed on mouse-up.
 - **Single instance.** Launching it again just opens the popup of the running copy.
 - **Hot-plug aware.** Displays are re-detected every time the popup opens.
+
+## Fork Enhancements
+
+- **Per-Display Min/Max Ranges (`Edit Ranges`):** Right-click the tray icon → **Edit Ranges** to adjust dual-thumb `min`/`max` hardware bounds per monitor. Your `0–100%` slider maps cleanly within those bounds, and settings persist by hardware monitor ID (WMI instance name / EDID device path).
+- **Unison Brightness Control (`Link Displays`):** Toggle **Link Displays** (tray menu or the `[Link]` button in the flyout) so dragging, scrolling, or arrow-keying any slider moves all displays together through their own calibrated curves/ranges.
+- **4-Point Visual Curve Calibration (`Calibrate Unison…`):** Match multiple monitors visually at `0%`, `33%`, `66%`, and `100%` while the popup stays on top over your test screens. Features clickable step tabs, a live **monotone cubic Hermite** curve preview graph, and **Reset Calibration** in the tray menu.
+- **Time-of-Day Profiles (`config.json`):** Add an optional `profiles` schedule (e.g. `[{"time": "08:00", "brightness": 80}, {"time": "21:00", "brightness": 30}]`). Uses a single-shot Win32 timer (0% idle CPU) and automatically re-applies on sleep/wake (`WM_POWERBROADCAST`) or clock changes (`WM_TIMECHANGE`).
+- **Hybrid Portable / AppData Config:** Uses `config.json` next to `BrightnessTray.exe` if present (portable / Scoop `persist` mode), or `%APPDATA%\BrightnessTray\config.json` otherwise. Right-click → **Edit Config…** / **Reload Config** to edit and apply without restarting.
 
 ## Keyboard shortcuts
 
