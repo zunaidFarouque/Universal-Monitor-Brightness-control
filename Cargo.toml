@@ -1,6 +1,6 @@
 [package]
 name = "brightness-tray"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 description = "Universal monitor brightness control from the Windows tray (DDC/CI, WMI and software dimming) with unison curves, ranges & schedules"
 license = "MIT"
@@ -46,3 +46,4 @@ strip = true
 
 [build-dependencies]
 embed-manifest = "1.4"
+winresource = "0.1"
