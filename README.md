@@ -24,7 +24,7 @@ and no background work. When the popup is closed it uses 0% CPU and ~1–2 MB of
 ### Option 1: Scoop (Recommended)
 ```powershell
 scoop bucket add zunaid https://github.com/zunaidFarouque/Zunaid-Scoop-Bucket
-scoop install zunaid/brightnesstray
+scoop install zunaid/brightness-tray
 ```
 
 ### Option 2: Direct Download
