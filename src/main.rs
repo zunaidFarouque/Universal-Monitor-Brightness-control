@@ -9,6 +9,7 @@
 #![windows_subsystem = "windows"]
 
 mod backend;
+mod checker;
 mod config;
 mod gfx;
 mod shortcuts;
@@ -19,6 +20,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::mpsc::Sender;
 
 use backend::{logical_to_hw, Cmd, Row};
+use checker::{CheckerWindow, WM_CHECKER_CLOSED};
 use config::Config;
 use gfx::Canvas;
 use shortcuts::{Hotkeys, Settings, HK_DOWN, HK_UP, WM_SETTINGS};
@@ -81,6 +83,7 @@ const PAD_TOP: f32 = 14.0;
 const HEADER_H: f32 = 30.0;
 const CAL_HEADER_H: f32 = 58.0;
 const GRAPH_H: f32 = 116.0;
+const CAL_FOOTER_H: f32 = 34.0;
 const ROW_H: f32 = 56.0;
 const WHEEL_STEP: i32 = 2;
 
@@ -147,6 +150,8 @@ enum HitTarget {
     BtnCancel,
     BtnSaveNow,
     CalStep(u8),
+    BtnChecker,
+    BtnCheckerDrop,
 }
 
 struct App {
@@ -159,6 +164,7 @@ struct App {
     range_dirty: Vec<bool>,
     cal_points: Vec<[u8; 4]>,
     cal_has_existing: bool,
+    checkers: Vec<CheckerWindow>,
     pending_hw: Vec<(usize, u32)>,
     last_hw_tick: u32,
     loaded: bool,
@@ -263,6 +269,7 @@ fn main() {
             range_dirty: Vec::new(),
             cal_points: Vec::new(),
             cal_has_existing: false,
+            checkers: Vec::new(),
             pending_hw: Vec::new(),
             last_hw_tick: 0,
             loaded: false,
@@ -364,6 +371,11 @@ impl App {
                 WM_SHOW => self.show(),
                 WM_SHORTCUTS => self.open_settings(),
                 WM_ROWS => self.on_rows(*Box::from_raw(l.0 as *mut Vec<Row>), w.0 as isize as i32),
+                WM_CHECKER_CLOSED => {
+                    let closed = HWND(w.0 as *mut c_void);
+                    self.checkers.retain(|c| c.hwnd != closed);
+                    self.invalidate();
+                }
                 WM_ACTIVATE if loword(w.0) == WA_INACTIVE => {
                     if !matches!(self.mode, Mode::Calibrate(_)) {
                         self.hide();
@@ -423,6 +435,8 @@ impl App {
                         Some(HitTarget::BtnCancel) => self.cancel_calibration(),
                         Some(HitTarget::BtnSaveNow) => self.save_calibration(),
                         Some(HitTarget::CalStep(step)) => self.select_cal_step(step),
+                        Some(HitTarget::BtnChecker) => self.toggle_checker(),
+                        Some(HitTarget::BtnCheckerDrop) => self.checker_menu(),
                         Some(target @ (HitTarget::Slider(i) | HitTarget::RangeMin(i) | HitTarget::RangeMax(i))) => {
                             self.drag = Some(target);
                             self.focus = i;
@@ -462,6 +476,12 @@ impl App {
                 WM_LBUTTONUP => {
                     let _ = ReleaseCapture();
                     self.flush_pending_hw();
+                }
+                WM_RBUTTONUP => {
+                    let (x, y) = mouse_xy(l);
+                    if matches!(self.hit(x, y), Some(HitTarget::BtnChecker | HitTarget::BtnCheckerDrop)) {
+                        self.checker_menu();
+                    }
                 }
                 WM_CAPTURECHANGED => {
                     self.flush_pending_hw();
@@ -757,6 +777,7 @@ impl App {
     fn hide(&mut self) {
         self.end_osd();
         self.flush_pending_hw();
+        self.close_all_checkers();
         if self.mode == Mode::EditRanges {
             self.finish_edit_ranges();
         } else if matches!(self.mode, Mode::Calibrate(_)) {
@@ -1053,7 +1074,7 @@ impl App {
                     }
                 }
             }
-            HitTarget::BtnPrimary | HitTarget::BtnCancel | HitTarget::BtnSaveNow | HitTarget::CalStep(_) => {}
+            HitTarget::BtnPrimary | HitTarget::BtnCancel | HitTarget::BtnSaveNow | HitTarget::CalStep(_) | HitTarget::BtnChecker | HitTarget::BtnCheckerDrop => {}
         }
     }
 
@@ -1136,7 +1157,55 @@ impl App {
         }
     }
 
+    fn spawn_checker(&mut self) {
+        let idx = self.checkers.len();
+        if let Some(win) = CheckerWindow::open(self.hwnd, idx) {
+            self.checkers.push(win);
+            unsafe {
+                let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            self.invalidate();
+        }
+    }
+
+    fn close_all_checkers(&mut self) {
+        if !self.checkers.is_empty() {
+            self.checkers.clear();
+            self.invalidate();
+        }
+    }
+
+    fn toggle_checker(&mut self) {
+        if self.checkers.is_empty() {
+            self.spawn_checker();
+        } else {
+            self.close_all_checkers();
+        }
+    }
+
+    fn checker_menu(&mut self) {
+        unsafe {
+            let Ok(m) = CreatePopupMenu() else { return };
+            let _ = AppendMenuW(m, MF_STRING, 1, w!("Open / New Checker Window"));
+            let close_flags = MF_STRING | if self.checkers.is_empty() { MF_GRAYED } else { MF_ENABLED };
+            let _ = AppendMenuW(m, close_flags, 2, w!("Close All Checkers"));
+            menu_dark_mode(self.theme.dark);
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = SetForegroundWindow(self.hwnd);
+            let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, self.hwnd, None);
+            let _ = PostMessageW(self.hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(m);
+            match cmd.0 as usize {
+                1 => self.spawn_checker(),
+                2 => self.close_all_checkers(),
+                _ => {}
+            }
+        }
+    }
+
     fn save_calibration(&mut self) {
+        self.close_all_checkers();
         for (i, r) in self.rows.iter().enumerate() {
             if let Some(pts) = self.cal_points.get(i) {
                 self.config.set_curve(
@@ -1166,6 +1235,7 @@ impl App {
     }
 
     fn cancel_calibration(&mut self) {
+        self.close_all_checkers();
         self.mode = Mode::Normal;
         if self.visible() {
             let _ = self.tx.send(Cmd::Refresh);
@@ -1275,9 +1345,13 @@ impl App {
         if matches!(self.mode, Mode::Calibrate(_)) { GRAPH_H } else { 0.0 }
     }
 
+    fn footer_h(&self) -> f32 {
+        if matches!(self.mode, Mode::Calibrate(_)) { CAL_FOOTER_H } else { 0.0 }
+    }
+
     fn size(&self) -> (i32, i32) {
         let n = self.rows.len().max(1) as f32;
-        (self.px(WIDTH), self.px(PAD_TOP + self.header_h() + self.graph_h() + ROW_H * n + 8.0))
+        (self.px(WIDTH), self.px(PAD_TOP + self.header_h() + self.graph_h() + ROW_H * n + self.footer_h() + 8.0))
     }
 
     fn geo(&self, i: usize) -> Geo {
@@ -1316,6 +1390,20 @@ impl App {
         (PAD_X * s, top * s, (WIDTH - PAD_X) * s, (top + GRAPH_H - 10.0) * s)
     }
 
+    fn btn_checker_rect(&self) -> (f32, f32, f32, f32) {
+        let s = self.scale();
+        let n = self.rows.len().max(1) as f32;
+        let top = PAD_TOP + self.header_h() + self.graph_h() + ROW_H * n + 2.0;
+        (PAD_X * s, top * s, (WIDTH - PAD_X - 26.0) * s, (top + 24.0) * s)
+    }
+
+    fn btn_checker_drop_rect(&self) -> (f32, f32, f32, f32) {
+        let s = self.scale();
+        let n = self.rows.len().max(1) as f32;
+        let top = PAD_TOP + self.header_h() + self.graph_h() + ROW_H * n + 2.0;
+        ((WIDTH - PAD_X - 24.0) * s, top * s, (WIDTH - PAD_X) * s, (top + 24.0) * s)
+    }
+
     fn row_at(&self, y: f32) -> Option<usize> {
         let i = ((y / self.scale() - PAD_TOP - self.header_h() - self.graph_h()) / ROW_H).floor();
         (i >= 0.0 && (i as usize) < self.rows.len()).then_some(i as usize)
@@ -1344,6 +1432,14 @@ impl App {
                     if x >= px0 && x <= px1 && y >= py0 && y <= py1 {
                         return Some(HitTarget::CalStep(st));
                     }
+                }
+                let (bx0, by0, bx1, by1) = self.btn_checker_rect();
+                if x >= bx0 && x <= bx1 && y >= by0 && y <= by1 {
+                    return Some(HitTarget::BtnChecker);
+                }
+                let (dx0, dy0, dx1, dy1) = self.btn_checker_drop_rect();
+                if x >= dx0 && x <= dx1 && y >= dy0 && y <= dy1 {
+                    return Some(HitTarget::BtnCheckerDrop);
                 }
             }
         }
@@ -1461,6 +1557,19 @@ impl App {
                 }
 
                 self.draw_curve_graph(cv, step);
+
+                let (bx0, by0, bx1, by1) = self.btn_checker_rect();
+                let open = !self.checkers.is_empty();
+                let b_bg = if open { t.accent } else if self.hover == Some(HitTarget::BtnChecker) { t.thumb_edge } else { t.thumb };
+                if !open {
+                    cv.rrect(bx0 - 1.0 * s, by0 - 1.0 * s, bx1 + 1.0 * s, by1 + 1.0 * s, 5.0 * s, t.thumb_edge);
+                }
+                cv.rrect(bx0, by0, bx1, by1, 4.0 * s, b_bg);
+
+                let (dx0, dy0, dx1, dy1) = self.btn_checker_drop_rect();
+                let d_bg = if self.hover == Some(HitTarget::BtnCheckerDrop) { t.thumb_edge } else { t.thumb };
+                cv.rrect(dx0 - 1.0 * s, dy0 - 1.0 * s, dx1 + 1.0 * s, dy1 + 1.0 * s, 5.0 * s, t.thumb_edge);
+                cv.rrect(dx0, dy0, dx1, dy1, 4.0 * s, d_bg);
             }
         }
         for (i, r) in self.rows.iter().enumerate() {
@@ -1669,6 +1778,29 @@ impl App {
                 SelectObject(dc, HGDIOBJ(if self.mode == Mode::EditRanges { small.0 } else { big.0 }));
                 SetTextColor(dc, colorref(t.text));
                 DrawTextW(dc, &mut val, &mut rc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+
+            if matches!(self.mode, Mode::Calibrate(_)) {
+                let (bx0, by0, bx1, by1) = self.btn_checker_rect();
+                let open = !self.checkers.is_empty();
+                let label = if self.checkers.is_empty() {
+                    "Open Color Checker".to_string()
+                } else if self.checkers.len() == 1 {
+                    "Close Color Checker".to_string()
+                } else {
+                    format!("Close Color Checkers ({})", self.checkers.len())
+                };
+                let mut b_w: Vec<u16> = label.encode_utf16().collect();
+                let mut brc = RECT { left: bx0 as i32, top: by0 as i32, right: bx1 as i32, bottom: by1 as i32 };
+                SelectObject(dc, HGDIOBJ(small.0));
+                SetTextColor(dc, colorref(if open && t.dark { 0x1A1A1A } else if open { 0xFFFFFF } else { t.text }));
+                DrawTextW(dc, &mut b_w, &mut brc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                let (dx0, dy0, dx1, dy1) = self.btn_checker_drop_rect();
+                let mut d_w: Vec<u16> = "▾".encode_utf16().collect();
+                let mut drc = RECT { left: dx0 as i32, top: dy0 as i32, right: dx1 as i32, bottom: dy1 as i32 };
+                SetTextColor(dc, colorref(t.text));
+                DrawTextW(dc, &mut d_w, &mut drc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
         }
     }
